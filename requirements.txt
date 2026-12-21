@@ -1,0 +1,22 @@
+# Pinned to the versions this project was built and tested with (Python 3.13, Linux).
+# torch from PyPI is the CUDA build on Linux and also runs on CPU. For a smaller CPU-only
+# install, or a different CUDA version, install torch/torchvision first from
+# https://pytorch.org/get-started/locally/ and then run: pip install -r requirements.txt
+torch==2.15.0
+torchvision==0.29.2
+transformers==5.22.2
+fastapi==0.162.2
+uvicorn[standard]==0.54.0
+pydantic==2.14.3
+pydantic-settings==2.16.2
+python-multipart==0.0.33
+opencv-contrib-python-headless==5.0.0.93
+numpy==2.5.4
+pillow==13.0.0
+# "Track all" mode (YOLO .pt + ByteTrack). ultralytics also installs opencv-python, which
+# replaces the CSRT-capable OpenCV build: after installing, run the OpenCV fix in the README.
+ultralytics==8.4.231
+lap==0.5.14
+# tests
+pytest==9.2.0
+httpx==0.28.1

@@ -1,0 +1,40 @@
+# Python environment and caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Secrets and local settings
+.env
+.env.*
+
+# Data the app creates while running (videos, images, vector cache)
+uploads/
+image_uploads/
+image_index/
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+
+# Model weights: too big for git and often private. Put your .pt in backend/models/ (see its README).
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# Claude's working files (Colab notebook, screenshots)
+Claude outputs/
+
+# Archives (e.g. owl-tracker.zip for Colab)
+*.zip
+
+# Editor and OS clutter
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp

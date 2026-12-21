@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Promptable object tracker</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <h1>Promptable object tracker</h1>
+      <nav class="mode-switch" role="tablist" aria-label="Workspace mode">
+        <button type="button" role="tab" class="mode-btn active" id="mode-video" data-mode="video" aria-selected="true">Video Tracker</button>
+        <button type="button" role="tab" class="mode-btn" id="mode-images" data-mode="images" aria-selected="false">Image Search</button>
+      </nav>
+    </div>
+    <span class="env" id="env" title="Detector model and device"></span>
+  </header>
+
+  <div class="message" id="message" role="status" aria-live="polite" hidden>
+    <span id="message-text"></span>
+    <button type="button" id="message-close" aria-label="Dismiss message">×</button>
+  </div>
+
+  <main class="layout" id="view-video">
+    <section class="stage-col">
+      <div class="stage" id="stage">
+        <div class="placeholder" id="placeholder">
+          <p>Upload a video to begin</p>
+          <label class="btn primary" for="file">Choose video</label>
+        </div>
+        <video id="video" playsinline muted preload="auto" hidden></video>
+        <canvas id="overlay" hidden></canvas>
+        <div class="busy" id="busy" hidden><span class="spinner"></span><span id="busy-text">Processing…</span></div>
+      </div>
+
+      <div class="transport" id="transport" hidden>
+        <button type="button" class="btn icon" id="play" aria-label="Play">▶</button>
+        <button type="button" class="btn icon" id="prev" aria-label="Previous frame">‹</button>
+        <button type="button" class="btn icon" id="next" aria-label="Next frame">›</button>
+        <input type="range" id="seek" min="0" max="0" step="1" value="0" aria-label="Frame">
+        <span class="frame-label" id="frame-label">0 / 0</span>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <section class="card">
+        <h2><span class="step">1</span> Video</h2>
+        <input type="file" id="file" accept="video/*" class="visually-hidden">
+        <div class="row">
+          <label class="btn" for="file">Choose video</label>
+          <span class="muted" id="video-info">No video loaded</span>
+        </div>
+        <div class="row" id="library-row" hidden>
+          <select id="library" aria-label="Open a video that is on the server">
+            <option value="">…or open a video on the server</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="card" id="target-card" aria-disabled="true">
+        <h2><span class="step">2</span> Target</h2>
+        <p class="muted">Pause on the frame where the object is visible, then pick it.</p>
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" class="tab active" data-tab="text" aria-selected="true">Text</button>
+          <button type="button" role="tab" class="tab" data-tab="box" aria-selected="false">Draw box</button>
+          <button type="button" role="tab" class="tab" data-tab="voice" aria-selected="false">Voice</button>
+          <button type="button" role="tab" class="tab" data-tab="yolo" aria-selected="false"
+                  title="Track every person and vehicle with your YOLO model">Track all</button>
+        </div>
+
+        <form class="tab-body" id="tab-text">
+          <div class="row">
+            <input type="text" id="text" placeholder='e.g. "red car"' autocomplete="off" maxlength="300" aria-label="Object to find">
+            <button type="submit" class="btn primary" id="text-go">Find</button>
+          </div>
+        </form>
+
+        <div class="tab-body" id="tab-box" hidden>
+          <p class="muted">Drag on the video to draw a tight box around the object.</p>
+        </div>
+
+        <div class="tab-body" id="tab-voice" hidden>
+          <div class="row">
+            <button type="button" class="btn primary" id="record">● Record command</button>
+            <span class="muted" id="record-info">Say for example “find the red car”.</span>
+          </div>
+        </div>
+
+        <div class="tab-body" id="tab-yolo" hidden>
+          <p class="muted" id="yolo-info">Tracks <strong>every</strong> object of the ticked classes with your YOLO
+            model and ByteTrack, from the current frame. Each object keeps its own ID; click a box to highlight it.</p>
+          <p class="yolo-model" id="yolo-model"></p>
+          <fieldset class="checks" id="yolo-classes">
+            <legend>Classes <button type="button" class="link" id="yolo-all">all</button>
+              <button type="button" class="link" id="yolo-none">none</button></legend>
+            <div class="check-list" id="yolo-class-list"></div>
+          </fieldset>
+          <label class="slider" id="yolo-conf-row">
+            <span>Confidence</span>
+            <input type="range" id="yolo-conf" min="0.05" max="0.95" step="0.01" value="0.25">
+            <output id="yolo-conf-value">0.25</output>
+          </label>
+        </div>
+
+        <label class="slider" id="threshold-row">
+          <span>Score threshold</span>
+          <input type="range" id="threshold" min="0.02" max="0.95" step="0.01" value="0.2">
+          <output id="threshold-value">0.20</output>
+        </label>
+
+        <div id="target-details">
+          <dl class="facts" id="facts" hidden>
+            <dt id="transcript-label">Heard</dt><dd id="transcript"></dd>
+            <dt>Looking for</dt><dd id="queries"></dd>
+          </dl>
+          <ul class="candidates" id="candidates"></ul>
+        </div>
+      </section>
+
+      <section class="card" id="track-card" aria-disabled="true">
+        <h2><span class="step">3</span> Track</h2>
+        <div class="row">
+          <button type="button" class="btn primary" id="start" disabled>Start tracking</button>
+          <button type="button" class="btn" id="stop" disabled>Stop</button>
+        </div>
+        <dl class="status">
+          <div><dt>State</dt><dd><span class="chip" id="state" data-state="idle">idle</span></dd></div>
+          <div id="score-row"><dt>Score</dt><dd id="score">–</dd></div>
+          <div id="source-row"><dt>Box from</dt><dd id="source">–</dd></div>
+          <div><dt>Processed</dt><dd id="processed">–</dd></div>
+        </dl>
+        <dl class="facts" id="multi-stats" hidden>
+          <dt>In frame</dt><dd id="in-frame">–</dd>
+          <dt>Unique IDs</dt><dd id="unique">–</dd>
+          <dt>Selected</dt><dd id="focus">–</dd>
+        </dl>
+      </section>
+    </aside>
+  </main>
+
+  <main class="layout" id="view-images" hidden>
+    <section class="img-stage-col">
+      <div class="img-stage" id="img-stage">
+        <div class="img-results-bar">
+          <div class="img-results-heading">
+            <h2 id="img-results-title">Image corpus</h2>
+            <span class="muted" id="img-results-meta">Loading corpus status…</span>
+          </div>
+          <div class="row">
+            <span class="img-ref-chip" id="img-ref-chip" hidden>
+              <img id="img-ref-thumb" alt="Query reference">
+              <span id="img-ref-label"></span>
+            </span>
+            <button type="button" class="btn" id="img-show-all" hidden>Show all images</button>
+          </div>
+        </div>
+
+        <div class="img-placeholder" id="img-placeholder">
+          <p id="img-placeholder-text">Upload images or index a server folder to search your image corpus.</p>
+          <div class="row">
+            <label class="btn primary" for="img-upload-files">Upload images</label>
+            <button type="button" class="btn" id="img-placeholder-index" hidden>Index server folder</button>
+          </div>
+        </div>
+
+        <div class="img-grid" id="img-grid" hidden></div>
+
+        <div class="busy" id="img-busy" hidden><span class="spinner"></span><span id="img-busy-text">Working…</span></div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <section class="card" id="img-corpus-card">
+        <h2><span class="step">1</span> Image corpus</h2>
+        <p class="muted" id="img-status-note">Multimodal vector search with EmbeddingGemma 2.</p>
+        <dl class="facts" id="img-corpus-facts">
+          <dt>Model</dt><dd id="img-model">–</dd>
+          <dt>Indexed</dt><dd id="img-count">0 images</dd>
+          <dt>Pending</dt><dd id="img-pending">0</dd>
+        </dl>
+        <input type="file" id="img-upload-files" accept="image/*" multiple class="visually-hidden">
+        <input type="file" id="img-upload-folder" accept="image/*" webkitdirectory multiple class="visually-hidden">
+        <div class="row">
+          <label class="btn primary" for="img-upload-files">Upload images</label>
+          <label class="btn" for="img-upload-folder">Upload folder</label>
+        </div>
+        <div class="row">
+          <button type="button" class="btn" id="img-sync-btn">Index / Sync corpus</button>
+          <button type="button" class="link" id="img-rebuild-btn" title="Recompute all vectors from scratch">Rebuild all</button>
+        </div>
+      </section>
+
+      <section class="card" id="img-query-card" aria-disabled="true">
+        <h2><span class="step">2</span> Search corpus</h2>
+        <p class="muted">Find matching images across your corpus by text, reference image, or voice.</p>
+        <div class="img-tabs" role="tablist" aria-label="Image search query mode">
+          <button type="button" role="tab" class="img-tab active" data-img-tab="text" aria-selected="true">Text</button>
+          <button type="button" role="tab" class="img-tab" data-img-tab="image" aria-selected="false">Image</button>
+          <button type="button" role="tab" class="img-tab" data-img-tab="voice" aria-selected="false">Voice</button>
+        </div>
+
+        <form class="img-tab-body" id="img-tab-text">
+          <div class="row">
+            <input type="text" id="img-query-text" placeholder='e.g. "red car on a street"' autocomplete="off" maxlength="500" aria-label="Image search query">
+            <button type="submit" class="btn primary" id="img-query-go">Search</button>
+          </div>
+        </form>
+
+        <div class="img-tab-body" id="img-tab-image" hidden>
+          <input type="file" id="img-query-file" accept="image/*" class="visually-hidden">
+          <div class="row">
+            <label class="btn" for="img-query-file">Choose query image</label>
+            <button type="button" class="btn primary" id="img-query-image-go" disabled>Find similar</button>
+          </div>
+          <div class="img-query-preview" id="img-query-preview" hidden>
+            <img id="img-query-preview-img" alt="Selected query image">
+            <span class="muted" id="img-query-preview-name"></span>
+          </div>
+        </div>
+
+        <div class="img-tab-body" id="img-tab-voice" hidden>
+          <div class="row">
+            <button type="button" class="btn primary" id="img-record">● Record query</button>
+            <span class="muted" id="img-record-info">Say what you want to find in the images.</span>
+          </div>
+        </div>
+
+        <label class="slider">
+          <span>Top results</span>
+          <input type="range" id="img-topk" min="1" max="50" step="1" value="12">
+          <output id="img-topk-value">12</output>
+        </label>
+
+        <label class="slider">
+          <span>Min similarity</span>
+          <input type="range" id="img-min-score" min="0.00" max="0.90" step="0.01" value="0.00">
+          <output id="img-min-score-value">any</output>
+        </label>
+
+        <dl class="facts" id="img-search-facts" hidden>
+          <dt id="img-heard-label">Heard</dt><dd id="img-heard"></dd>
+          <dt>Matches</dt><dd id="img-match-summary"></dd>
+        </dl>
+      </section>
+    </aside>
+  </main>
+
+  <dialog class="lightbox" id="img-lightbox" aria-labelledby="img-lb-title">
+    <div class="lightbox-head">
+      <div>
+        <h3 id="img-lb-title"></h3>
+        <span class="muted" id="img-lb-meta"></span>
+      </div>
+      <div class="row">
+        <button type="button" class="btn" id="img-lb-similar">Find similar</button>
+        <a class="btn" id="img-lb-open" target="_blank" rel="noopener">Open full</a>
+        <button type="button" class="btn icon" id="img-lb-close" aria-label="Close preview">×</button>
+      </div>
+    </div>
+    <div class="lightbox-body">
+      <img id="img-lb-img" alt="">
+    </div>
+  </dialog>
+
+  <script src="app.js"></script>
+  <script src="image_search.js"></script>
+</body>
+</html>
