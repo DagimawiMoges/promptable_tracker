@@ -128,12 +128,22 @@ class CorpusImageOut(BaseModel):
     image_id: str
     name: str
     rel_path: str
-    source: Literal["folder", "upload"]
+    source: str = Field(description="corpus source: 'folder', 'upload', or extra dataset label (e.g. 'coco')")
     width: int
     height: int
     size_kb: float
     url: str
     thumb_url: str
+    video: str | None = Field(None, description="video this frame came from, read from the file name")
+    frame: int | None = Field(None, description="frame number, read from the file name")
+
+
+class FrameVideoOut(BaseModel):
+    source: str
+    name: str
+    frame_count: int
+    first_frame: int
+    last_frame: int
 
 
 class ImageSearchHitOut(BaseModel):
@@ -146,10 +156,28 @@ class ImageCorpusStatusOut(BaseModel):
     model: str
     model_loaded: bool
     indexed_count: int
-    pending_count: int
+    pending_count: int | None = Field(description="files on disk not indexed yet; null when check_pending=false")
     embedding_dim: int
     image_dir_configured: bool
     error: str | None = None
+    sources: dict[str, int] = Field(default_factory=dict, description="indexed image count per corpus source")
+    has_more: bool = Field(False, description="true when more indexed images exist beyond this page")
+    videos: list[FrameVideoOut] = Field(default_factory=list, description="videos the corpus frames came from")
+    frame_fps: dict[str, float] = Field(
+        default_factory=dict, description="frames per second of each source, to convert frame numbers to time"
+    )
+    images: list[CorpusImageOut]
+
+
+class ImagePendingOut(BaseModel):
+    pending_count: int
+
+
+class ImagePageOut(BaseModel):
+    total: int
+    offset: int
+    limit: int
+    has_more: bool
     images: list[CorpusImageOut]
 
 
@@ -179,15 +207,30 @@ class ImageDeleteOut(BaseModel):
     total_indexed: int
 
 
+class ImageIntervalIn(BaseModel):
+    """Part of the corpus to search; every field is optional. A video, frame or time limit leaves out images
+    that are not video frames."""
+
+    source: str | None = Field(None, description="only search this collection, e.g. 'folder' or 'uav123'")
+    video: str | None = Field(None, description="only search this video's frames (a name from `videos` in the status)")
+    frame_from: int | None = Field(None, ge=0, description="first frame number to search (inclusive)")
+    frame_to: int | None = Field(None, ge=0, description="last frame number to search (inclusive)")
+    time_from: float | None = Field(None, ge=0, description="start time in seconds (inclusive)")
+    time_to: float | None = Field(None, ge=0, description="end time in seconds (inclusive)")
+    fps: dict[str, float] = Field(default_factory=dict, description="frame rates per source that replace the defaults")
+
+
 class ImageTextSearchIn(BaseModel):
     query: str = Field(min_length=1, max_length=500, description="text query to search the image corpus")
     top_k: int | None = Field(None, ge=1, le=200, description="maximum matches to return")
     min_score: float = Field(-1.0, ge=-1.0, le=1.0, description="minimum cosine similarity score")
+    interval: ImageIntervalIn | None = None
 
 
 class ImageSimilarSearchIn(BaseModel):
     top_k: int | None = Field(None, ge=1, le=200, description="maximum matches to return")
     min_score: float = Field(-1.0, ge=-1.0, le=1.0, description="minimum cosine similarity score")
+    interval: ImageIntervalIn | None = None
 
 
 class ImageSearchOut(BaseModel):
@@ -195,5 +238,6 @@ class ImageSearchOut(BaseModel):
     query: str | None = Field(None, description="text query or source image name")
     transcript: str | None = Field(None, description="voice mode: what Whisper heard")
     indexed_count: int
+    searched_count: int = Field(description="images looked at: fewer than indexed_count when an interval is set")
     elapsed_seconds: float
     hits: list[ImageSearchHitOut]

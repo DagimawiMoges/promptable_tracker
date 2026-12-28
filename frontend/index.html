@@ -167,6 +167,11 @@
 
         <div class="img-grid" id="img-grid" hidden></div>
 
+        <div class="img-pager" id="img-pager" hidden>
+          <span class="muted" id="img-pager-meta"></span>
+          <button type="button" class="btn" id="img-load-more">Load more</button>
+        </div>
+
         <div class="busy" id="img-busy" hidden><span class="spinner"></span><span id="img-busy-text">Working…</span></div>
       </div>
     </section>
@@ -226,6 +231,28 @@
             <span class="muted" id="img-record-info">Say what you want to find in the images.</span>
           </div>
         </div>
+
+        <fieldset class="img-interval" id="img-interval" hidden>
+          <legend>Interval</legend>
+          <select id="img-interval-video" aria-label="Video to search in"></select>
+          <div class="row">
+            <input type="text" id="img-interval-from" placeholder="start" autocomplete="off" aria-label="Interval start">
+            <span class="muted">to</span>
+            <input type="text" id="img-interval-to" placeholder="end" autocomplete="off" aria-label="Interval end">
+            <select id="img-interval-unit" aria-label="Interval unit">
+              <option value="time">time</option>
+              <option value="frame">frames</option>
+            </select>
+          </div>
+          <label class="row muted" id="img-interval-fps-row">
+            <span>Video frames per second</span>
+            <input type="number" id="img-interval-fps" min="0.1" step="any">
+          </label>
+          <div class="row">
+            <span class="muted" id="img-interval-note"></span>
+            <button type="button" class="btn-mini" id="img-interval-clear">Clear</button>
+          </div>
+        </fieldset>
 
         <label class="slider">
           <span>Top results</span>

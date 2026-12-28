@@ -23,22 +23,27 @@ from typing import AsyncIterator, Awaitable, Callable
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query as QueryParam, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
+from pydantic import ValidationError
 
 from .boxes import clamp_box
 from .config import Settings, get_settings
 from .detector import Detection, Detector, DetectorLike, Query, resolve_device
 from .image_search import (
     EmbeddingGemmaEmbedder,
+    FrameInterval,
     ImageCorpusIndex,
     ImageEmbedderLike,
     ImageSearchUnavailableError,
     IndexedImage,
     SearchHit,
+    parse_extra_image_dirs,
+    parse_extra_image_fps,
+    parse_frame_name,
     sentence_transformers_available,
 )
 from .multi_tracker import MultiTrackerLike, YoloMultiTracker, default_classes, find_weights
@@ -46,10 +51,14 @@ from .schemas import (
     BoxTargetIn,
     Candidate,
     CorpusImageOut,
+    FrameVideoOut,
     ImageCorpusStatusOut,
     ImageDeleteOut,
     ImageIndexIn,
     ImageIndexOut,
+    ImageIntervalIn,
+    ImagePageOut,
+    ImagePendingOut,
     ImageSearchHitOut,
     ImageSearchOut,
     ImageSimilarSearchIn,
@@ -213,13 +222,36 @@ def create_app(
                     'pip install -U "sentence-transformers[image]"'
                 )
                 logger.info("Image Search is off: %s", app.state.image_search_error)
+        extra_dirs = parse_extra_image_dirs(settings.extra_image_dirs)
         app.state.image_index = ImageCorpusIndex(
             embedder=embedder,
             image_dir=settings.image_dir,
             upload_dir=settings.image_upload_dir,
             index_dir=settings.image_index_dir,
             batch_size=settings.embedding_batch_size,
+            extra_dirs=extra_dirs,
+            checkpoint_every=settings.embedding_checkpoint_every,
+            image_dir_ignore_mtime=settings.image_dir_ignore_mtime,
+            extra_index_dirs=parse_extra_image_dirs(settings.extra_index_dirs),
         )
+        start_embedding_preload(device)
+
+    def start_embedding_preload(device: str) -> None:
+        """Load EmbeddingGemma on a background thread; the server is usable meanwhile."""
+        idx: ImageCorpusIndex = app.state.image_index
+        wanted = settings.embedding_preload
+        if wanted is None:
+            wanted = device.startswith("cuda") and idx.count > 0
+        if not wanted or not app.state.image_search_available:
+            return
+
+        def warm_up() -> None:
+            try:
+                idx.warm_up()
+            except Exception as exc:  # the first search retries and reports the error to the user
+                logger.warning("[image-search] Could not preload the embedding model: %s", exc)
+
+        threading.Thread(target=warm_up, name="embedding-preload", daemon=True).start()
 
     def load_yolo(device: str) -> None:
         """Blocking. Load the YOLO .pt for the "People & vehicles" mode; on failure keep the reason."""
@@ -351,7 +383,11 @@ def create_app(
             yolo_error=app.state.yolo_error,
             image_search_available=bool(app.state.image_search_available),
             embedding_model=app.state.image_index.model_name if app.state.image_index is not None else settings.embedding_model,
-            image_dir_configured=settings.image_dir is not None and settings.image_dir.is_dir(),
+            image_dir_configured=(
+                app.state.image_index.has_configured_dirs
+                if app.state.image_index is not None
+                else (settings.image_dir is not None and settings.image_dir.is_dir())
+            ),
             image_search_top_k=settings.image_search_top_k,
             image_search_error=app.state.image_search_error,
         )
@@ -886,7 +922,36 @@ def create_app(
             raise HTTPException(503, "Image Search index is not initialised.")
         return idx
 
+    def frame_fps() -> dict[str, float]:
+        """Frame rate of every source in the corpus."""
+        extra = parse_extra_image_fps(settings.extra_image_fps)
+        return {source: extra.get(source, settings.image_frame_fps) for source in get_image_index().source_counts()}
+
+    def make_interval(body: ImageIntervalIn | None) -> FrameInterval | None:
+        if body is None or not body.model_dump(exclude_none=True, exclude={"fps"}):
+            return None
+        for start, end in ((body.frame_from, body.frame_to), (body.time_from, body.time_to)):
+            if start is not None and end is not None and end < start:
+                raise HTTPException(422, "The interval ends before it starts.")
+        if any(not fps > 0 for fps in body.fps.values()):
+            raise HTTPException(422, "Frames per second must be more than 0.")
+        return FrameInterval(
+            source=body.source, video=body.video, first=body.frame_from, last=body.frame_to,
+            first_time=body.time_from, last_time=body.time_to, fps={**frame_fps(), **body.fps},
+        )
+
+    def form_interval(
+        interval: str | None = Form(None, description="part of the corpus to search, as JSON (see ImageIntervalIn)"),
+    ) -> FrameInterval | None:
+        if not interval:
+            return None
+        try:
+            return make_interval(ImageIntervalIn.model_validate_json(interval))
+        except ValidationError as exc:
+            raise HTTPException(422, f"Invalid interval: {exc.errors()[0]['msg']}") from exc
+
     def corpus_image_out(entry: IndexedImage) -> CorpusImageOut:
+        video, frame = parse_frame_name(entry.rel_path) or (None, None)
         return CorpusImageOut(
             image_id=entry.id,
             name=entry.name,
@@ -897,27 +962,67 @@ def create_app(
             size_kb=round(entry.size / 1024, 1),
             url=f"/api/images/{entry.id}/file",
             thumb_url=f"/api/images/{entry.id}/thumb?v={entry.mtime_ns}",  # changes with the file: safe to cache
+            video=video,
+            frame=frame,
         )
 
     def hits_out(hits: list[SearchHit]) -> list[ImageSearchHitOut]:
         return [ImageSearchHitOut(image=corpus_image_out(h.image), score=round(h.score, 4)) for h in hits]
 
     @app.get("/api/images/status", response_model=ImageCorpusStatusOut, summary="Image corpus status")
-    async def image_corpus_status() -> ImageCorpusStatusOut:
-        """Return EmbeddingGemma availability, indexed image count, pending unindexed files, and all indexed images."""
+    async def image_corpus_status(
+        offset: int = QueryParam(0, ge=0, description="start index into the indexed image list"),
+        limit: int = QueryParam(60, ge=1, le=500, description="maximum images returned in this page"),
+        check_pending: bool = QueryParam(True, description="false = skip scanning the image folders (much faster)"),
+    ) -> ImageCorpusStatusOut:
+        """Return EmbeddingGemma availability, indexed image count, pending unindexed files, source counts,
+        and one page of indexed images."""
         idx = get_image_index()
-        pending = await run_in_threadpool(idx.pending_folder_count)
-        entries = idx.list_images()
+        pending = await run_in_threadpool(idx.pending_folder_count) if check_pending else None
+        videos_in_corpus = await run_in_threadpool(idx.frame_videos)
+        page, total = idx.list_images_page(offset=offset, limit=limit)
         return ImageCorpusStatusOut(
             available=bool(app.state.image_search_available),
             model=idx.model_name,
             model_loaded=idx.model_loaded,
-            indexed_count=len(entries),
+            indexed_count=total,
             pending_count=pending,
             embedding_dim=idx.dim,
-            image_dir_configured=settings.image_dir is not None and settings.image_dir.is_dir(),
+            image_dir_configured=idx.has_configured_dirs,
             error=app.state.image_search_error,
-            images=[corpus_image_out(e) for e in entries],
+            sources=idx.source_counts(),
+            has_more=offset + len(page) < total,
+            videos=[
+                FrameVideoOut(
+                    source=v.source, name=v.name, frame_count=v.frame_count, first_frame=v.first_frame, last_frame=v.last_frame
+                )
+                for v in videos_in_corpus
+            ],
+            frame_fps=frame_fps(),
+            images=[corpus_image_out(e) for e in page],
+        )
+
+    @app.get("/api/images/pending", response_model=ImagePendingOut, summary="Count images not indexed yet")
+    async def pending_corpus_images() -> ImagePendingOut:
+        """Scan the image folders for files that are not in the index. Slow on Google Drive, so the UI asks
+        for it separately, after the gallery is already on screen."""
+        return ImagePendingOut(pending_count=await run_in_threadpool(get_image_index().pending_folder_count))
+
+    @app.get("/api/images/list", response_model=ImagePageOut, summary="List indexed corpus images")
+    async def list_corpus_images(
+        offset: int = QueryParam(0, ge=0, description="start index into the indexed image list"),
+        limit: int = QueryParam(60, ge=1, le=500, description="maximum images returned in this page"),
+        source: str | None = QueryParam(None, description="optional corpus source filter (e.g. 'folder', 'coco', 'upload')"),
+    ) -> ImagePageOut:
+        """Return a paginated slice of indexed corpus images without re-scanning disk folders."""
+        idx = get_image_index()
+        page, total = idx.list_images_page(offset=offset, limit=limit, source=source)
+        return ImagePageOut(
+            total=total,
+            offset=offset,
+            limit=limit,
+            has_more=offset + len(page) < total,
+            images=[corpus_image_out(e) for e in page],
         )
 
     @app.post("/api/images/index", response_model=ImageIndexOut, summary="Index corpus images")
@@ -1022,10 +1127,11 @@ def create_app(
         query = body.query.strip()
         if not query:
             raise HTTPException(422, "Type a search query first.")
+        interval = make_interval(body.interval)
         top_k = body.top_k if body.top_k is not None else settings.image_search_top_k
         started = time.perf_counter()
         try:
-            hits = await run_in_threadpool(idx.search_text, query, top_k, body.min_score)
+            hits = await run_in_threadpool(idx.search_text, query, top_k, body.min_score, interval)
         except ImageSearchUnavailableError as exc:
             raise HTTPException(503, str(exc)) from exc
         except ValueError as exc:
@@ -1034,6 +1140,7 @@ def create_app(
             mode="text",
             query=query,
             indexed_count=idx.count,
+            searched_count=idx.count_in(interval),
             elapsed_seconds=round(time.perf_counter() - started, 3),
             hits=hits_out(hits),
         )
@@ -1043,6 +1150,7 @@ def create_app(
         file: UploadFile = File(description="reference image to match against the corpus"),
         top_k: int | None = Form(None, ge=1, le=200, description="maximum matches to return"),
         min_score: float = Form(-1.0, ge=-1.0, le=1.0, description="minimum cosine similarity score"),
+        interval: FrameInterval | None = Depends(form_interval),
     ) -> ImageSearchOut:
         """Embed an uploaded reference image with EmbeddingGemma and return visually similar corpus images."""
         idx = get_image_index()
@@ -1055,7 +1163,7 @@ def create_app(
         limit = top_k if top_k is not None else settings.image_search_top_k
         started = time.perf_counter()
         try:
-            hits = await run_in_threadpool(idx.search_image, pil_img, limit, min_score, None)
+            hits = await run_in_threadpool(idx.search_image, pil_img, limit, min_score, None, interval)
         except ImageSearchUnavailableError as exc:
             raise HTTPException(503, str(exc)) from exc
         except ValueError as exc:
@@ -1064,6 +1172,7 @@ def create_app(
             mode="image",
             query=file.filename or "reference image",
             indexed_count=idx.count,
+            searched_count=idx.count_in(interval),
             elapsed_seconds=round(time.perf_counter() - started, 3),
             hits=hits_out(hits),
         )
@@ -1074,30 +1183,25 @@ def create_app(
         summary="Find corpus images similar to an existing corpus image",
     )
     async def search_images_similar(image_id: str, body: ImageSimilarSearchIn | None = None) -> ImageSearchOut:
-        """Use an indexed corpus image as the query to retrieve other visually similar images."""
+        """Use an indexed corpus image as the query to retrieve other visually similar images. Its stored
+        vector is the query, so neither the model nor the image file is needed."""
         idx = get_image_index()
         entry = idx.get_image(image_id)
-        if entry is None or not entry.path.is_file():
+        if entry is None:
             raise HTTPException(404, "Unknown image_id.")
         top_k = body.top_k if body is not None and body.top_k is not None else settings.image_search_top_k
         min_score = body.min_score if body is not None else -1.0
-
-        def run_similar() -> list[SearchHit]:
-            with Image.open(entry.path) as img:
-                rgb = img.convert("RGB")
-            return idx.search_image(rgb, top_k=top_k, min_score=min_score, exclude_id=entry.id)
+        interval = make_interval(body.interval if body is not None else None)
 
         started = time.perf_counter()
-        try:
-            hits = await run_in_threadpool(run_similar)
-        except ImageSearchUnavailableError as exc:
-            raise HTTPException(503, str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(500, str(exc)) from exc
+        hits = await run_in_threadpool(idx.search_similar, image_id, top_k, min_score, interval)
+        if hits is None:  # removed since the lookup above
+            raise HTTPException(404, "Unknown image_id.")
         return ImageSearchOut(
             mode="image",
             query=entry.name,
             indexed_count=idx.count,
+            searched_count=idx.count_in(interval),
             elapsed_seconds=round(time.perf_counter() - started, 3),
             hits=hits_out(hits),
         )
@@ -1107,6 +1211,7 @@ def create_app(
         audio: UploadFile = File(description="recorded voice search query, e.g. WebM/Opus from MediaRecorder"),
         top_k: int | None = Form(None, ge=1, le=200, description="maximum matches to return"),
         min_score: float = Form(-1.0, ge=-1.0, le=1.0, description="minimum cosine similarity score"),
+        interval: FrameInterval | None = Depends(form_interval),
     ) -> ImageSearchOut:
         """Transcribe the recorded speech with Whisper, then run EmbeddingGemma text search over the image corpus."""
         idx = get_image_index()
@@ -1125,7 +1230,7 @@ def create_app(
             raise HTTPException(422, "Could not hear a search query in the recording. Try again.")
         limit = top_k if top_k is not None else settings.image_search_top_k
         try:
-            hits = await run_in_threadpool(idx.search_text, query, limit, min_score)
+            hits = await run_in_threadpool(idx.search_text, query, limit, min_score, interval)
         except ImageSearchUnavailableError as exc:
             raise HTTPException(503, str(exc)) from exc
         except ValueError as exc:
@@ -1135,6 +1240,7 @@ def create_app(
             query=query,
             transcript=transcript,
             indexed_count=idx.count,
+            searched_count=idx.count_in(interval),
             elapsed_seconds=round(time.perf_counter() - started, 3),
             hits=hits_out(hits),
         )

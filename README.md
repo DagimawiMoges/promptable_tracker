@@ -258,11 +258,16 @@ Switch to **Image Search** in the top bar to search across a corpus of images in
 - **Model:** `google/embeddinggemma-2` (Gemma 4 multimodal embedding architecture, Apache 2.0, ungated, 768-d unified vector space for text and images). Install with `pip install -U "sentence-transformers[image]"`.
 - **Corpus sources:**
   - Set `TRACKER_IMAGE_DIR=/path/to/images` (e.g. a Google Drive folder on Colab) to index images in place recursively.
+  - Set `TRACKER_EXTRA_IMAGE_DIRS=coco=/content/coco/val2017` to attach additional read-only datasets (such as COCO `val2017` unzipped on local Colab SSD) alongside `TRACKER_IMAGE_DIR` without touching existing embeddings.
   - Or upload individual images / an entire folder directly in the browser (stored in `TRACKER_IMAGE_UPLOAD_DIR`, default `backend/image_uploads`).
-- **Persistent vector cache:** Embeddings are saved to `TRACKER_IMAGE_INDEX_DIR` (default `backend/image_index`) so already-indexed images are reused across restarts.
+- **Persistent vector cache & resumable indexing:** Embeddings are saved to `TRACKER_IMAGE_INDEX_DIR` (default `backend/image_index`) and checkpointed every `TRACKER_EMBEDDING_CHECKPOINT_EVERY` images (default `256`), so already-indexed images are reused across restarts and large runs can resume safely.
+- **Fast on large corpora:** The gallery shows 24 images at a time ("Load more" for the next ones) and is drawn from the index, not the image folder. Each search match appears as soon as its picture is ready. On a GPU the embedding model is loaded in the background at startup when an index exists (`TRACKER_EMBEDDING_PRELOAD=true/false` forces it on or off).
+- **Faster Colab sessions:** `scripts/colab_cache.py` keeps the images on Colab's own disk (unpacked from one zip on Drive) and the downloaded models on Drive; the notebook uses it in steps 2a and 3a. Set `TRACKER_IMAGE_DIR_IGNORE_MTIME=true` when `TRACKER_IMAGE_DIR` is such a copy, so the saved index is reused although the file dates differ.
+- **Search in an interval:** Pick a video and a start and end (time or frame numbers) under **Interval** to search only those frames; leave a field empty for "from the beginning" or "to the end". Videos and frame numbers come from file names like `Oturum_1_frame_000123.webp` or `frame_000123_2.webp`. The names hold no time, so times are computed from the frames per second (`TRACKER_IMAGE_FRAME_FPS`, default `7.5`, or the field in the UI). Images that are not frames are left out while an interval is set. Datasets with one folder per video and plain numbers (`bird1/000001.jpg`) work too; set their frame rate with `TRACKER_EXTRA_IMAGE_FPS=uav123=30`.
+- **Datasets with their own index:** `TRACKER_EXTRA_INDEX_DIRS=uav123=/path/to/image_index_uav123` (with the same label in `TRACKER_EXTRA_IMAGE_DIRS`) loads a dataset's vectors from a separate folder. The app never removes anything from it, and the main index does not contain it. `Claude outputs/index_uav123_colab.ipynb` creates the one for UAV123.
 - **Query modes:** Text query, reference image upload, "Similar" click on any indexed image, or Voice query (using Whisper).
 - **CLI pre-indexing (great for Colab):**
   ```bash
   cd backend
-  python scripts/index_images.py /path/to/images --index-dir /path/to/image_index --query "red car"
+  python scripts/index_images.py /path/to/images --extra-dir coco=/content/coco/val2017 --index-dir /path/to/image_index --query "red car"
   ```
