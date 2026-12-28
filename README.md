@@ -15,13 +15,13 @@ the objects in the current frame and the unique objects seen so far, per class.
   links them across frames and assigns the IDs.
 - Backend: FastAPI + WebSocket. Frontend: plain HTML/CSS/JS, no build step.
 
-> **Verification status.** This project was built in a sandbox with no GPU and no access to
-> Hugging Face, so it has **not yet been run with the real OWLv2 and Whisper weights**.
-> Everything else (API, tracking loop with the real CSRT tracker, state machine, UI in a
-> real browser, the OWLv2 code path with random weights) was run and tested. See
-> `PROGRESS.md` for exactly what was verified and the commands to finish the verification.
-> The Track all mode **was** run with real YOLO weights (the public COCO `yolo11n.pt`, standing
-> in for your own model) on CPU, through the API, the command-line script and a real browser.
+> **Verification status.** The app has been run on Google Colab GPUs with the real models:
+> OWLv2 text prompts followed by CSRT tracking, and Track all with our own YOLO model
+> (`best.pt`, classes Vehicle and Human) at about 42-53 fps on a Tesla T4 and an NVIDIA L4.
+> OWLv2 and Whisper small were also run with real weights in a separate TNL2K benchmark
+> (599 videos, 100 of them with synthetic spoken prompts).
+> The automated tests mostly use small stand-in models, so they run without a GPU; see
+> `PROGRESS.md` for the details.
 
 ## Setup
 

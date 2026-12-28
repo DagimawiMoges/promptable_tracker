@@ -2,9 +2,12 @@
 
 One entry per milestone: what was verified and how.
 
-**Environment these checks ran in:** Linux cloud sandbox, Python 3.13, 2 CPU cores, **no GPU**,
+**Update, December 2026: the app has since been run on Google Colab with the real models.**
+See "Verified later on Colab" below. The rest of this log describes the original development checks.
+
+**Environment the original checks ran in:** Linux cloud sandbox, Python 3.13, 2 CPU cores, **no GPU**,
 ffmpeg present, and **no network access to huggingface.co**. So the real OWLv2 and Whisper
-weights could not be downloaded, and nothing below was run with them. To still test as much
+weights could not be downloaded there, and the milestone checks below were not run with them. To still test as much
 real code as possible, three stand-ins were used, and each entry says which one:
 
 - **tiny random OWLv2** (`tests/tiny_owlv2.py`): the real transformers `Owlv2ForObjectDetection`
@@ -17,16 +20,24 @@ real code as possible, three stand-ins were used, and each entry says which one:
   at frame 100 and re-enters at 150). Lets the whole app run end to end with the real CSRT
   tracker, real video decoding, real HTTP/WebSocket and a real browser.
 
-## Not verified (needs the real weights; run these on your machine)
+## Verified later on Colab (real weights)
+
+| What | Result |
+|---|---|
+| OWLv2 (`owlv2-base-patch16-ensemble`) text prompts in the app, Tesla T4 | "red roof", "blue car" and "red car" all returned boxes on 1280x720 frames, 0.65-0.81 s per request |
+| CSRT tracking from an OWLv2 box, Tesla T4 | Ran on several targets; one ("red car") was lost after 61 frames, which is final in tracker-only mode |
+| Track all with our own `best.pt` (Vehicle, Human) | Tesla T4: 9,022 frames at 48.4 fps. NVIDIA L4: 4,946 frames at 53.1 fps |
+| OWLv2 on TNL2K (separate benchmark) | 599 videos: mean IoU 0.369 for text prompts, 0.345 for template images |
+| Whisper small + OWLv2 on TNL2K (separate benchmark) | 100 synthetic spoken prompts: mean IoU 0.381 |
+
+## Still to check
 
 | What | Command |
 |---|---|
-| OWLv2 finds a text query in a real image (milestone 1 check) | `python scripts/detect_image.py photo.jpg "red car"` |
-| Real-weights integration test | `pytest tests/test_integration_owlv2.py` (skipped here: weights unavailable) |
-| Whisper transcription of a spoken command (milestone 5 check) | record in the UI's Voice tab |
-| Detection/tracking quality and good threshold values on real videos | `python scripts/evaluate.py video.mp4 --text "..." [--gt truth.json]` |
-| GPU (CUDA) execution | start the server on a CUDA machine; the header shows the device |
-| "Microphone permission denied" message | deny the permission in a real browser (headless Chromium here raised a different error, which was shown correctly) |
+| Real-weights integration test | `pytest tests/test_integration_owlv2.py` |
+| A live microphone recording with the real Whisper (so far checked with synthetic speech only) | record in the UI's Voice tab |
+| Good threshold values on real videos | `python scripts/evaluate.py video.mp4 --text "..." [--gt truth.json]` |
+| "Microphone permission denied" message | deny the permission in a real browser (headless Chromium raised a different error, which was shown correctly) |
 
 ## Milestones
 
@@ -38,7 +49,7 @@ real code as possible, three stand-ins were used, and each entry says which one:
    it is equivalent to the reference code in the spec. `scripts/detect_image.py` was run on
    a generated image with the tiny random OWLv2 saved to disk (loads via `from_pretrained`,
    prints boxes, saves the annotated image). **The check as written (a real detection in a
-   sample image) was not possible here.**
+   sample image) was not possible there; it was done later on Colab.**
 2. **Backend skeleton and video.** With the server running: `curl -F file=@ball.mp4
    /api/videos` returned `{fps: 30.0, width: 640, height: 360, frame_count: 240}`;
    `GET /api/videos/{id}` returned the same; a `Range: bytes=100-199` request returned
@@ -57,7 +68,8 @@ real code as possible, three stand-ins were used, and each entry says which one:
    uploaded real WebM/Opus from `MediaRecorder`, the server decoded it with ffmpeg; with the
    fixed-transcript stand-in for Whisper ("Find the red ball.") the candidates were
    identical to typing it. `pytest`: WebM/Opus decodes to 16 kHz mono; garbage audio gives
-   400; missing ffmpeg gives 503 with an install hint. **Whisper itself was not run.**
+   400; missing ffmpeg gives 503 with an install hint. **Whisper itself was not run here** (it was
+   run later in the TNL2K benchmark).
 6. **Re-detection.** `pytest tests/test_session.py`: 11 state-machine tests with a fake
    detector and fake tracker (drift correction, highest-IoU choice, miss counter, LOST after
    `MAX_MISSES`, LOST on tracker failure, recovery with highest score, lost-interval timing).
@@ -109,7 +121,7 @@ real code as possible, three stand-ins were used, and each entry says which one:
     `run.sh` refuses to start with a clear fix if CSRT is missing.
   - Small fixes found while doing this: choosing a new target, or uploading a new video, now
     clears the previous run's boxes (before, old tracking boxes could hide the new candidates).
-  - **Not verified:** your own `.pt` (not available here); GPU. Run
+  - Our own `.pt` and GPU runs were done later on Colab (see above). To repeat them, run
     `TRACKER_TEST_YOLO_MODEL=models/best.pt pytest tests/test_integration_yolo.py` and
     `python scripts/track_all.py your_video.mp4 --out tracked.mp4` with it.
 
